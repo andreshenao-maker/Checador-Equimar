@@ -103,6 +103,15 @@ label.flabel{font-weight:700;font-size:.9rem;display:block;margin-top:8px}
         <div style="margin-top:10px"><button class="btn-primary" onclick="submitEnrollName()">Registrar este celular</button></div>
         <p class="small muted" style="margin:8px 0 0">Con tu nombre este celular queda registrado solo para ti: después ya no se podrá checar por otra persona desde aquí.</p>
       </div>
+      <div id="enrollPasteBox" style="border-top:1px solid var(--line);margin-top:14px;padding-top:14px">
+        <h2 style="font-size:1.05rem;margin:0 0 6px">¿Tienes un enlace de alta?</h2>
+        <p class="small muted" style="margin:0 0 8px">Si abriste la app desde el inicio o desde la APK y te pide registrarte, pega aquí el enlace que te mandó Admin. Así te registras desde esta misma app, sin abrir el enlace en otro navegador.</p>
+        <label class="flabel" for="pasteLink">Enlace de alta</label>
+        <input id="pasteLink" type="text" placeholder="Pega el enlace aquí" autocomplete="off" autocapitalize="off" spellcheck="false" style="width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--text)">
+        <label class="flabel" for="pasteName">¿Cómo te llamas?</label>
+        <input id="pasteName" type="text" placeholder="Nombre y apellido" autocomplete="name" style="width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--text)">
+        <div style="margin-top:10px"><button class="btn-primary" onclick="submitPasteEnroll()">Registrar este celular</button></div>
+      </div>
     </div>
     <div id="checarMain">
     <div class="card">
@@ -697,15 +706,12 @@ function processAlta(){
   var inp = document.getElementById("enrollName");
   if (inp) inp.focus();
 }
-function submitEnrollName(){
-  if (!pendingAltaToken) return;
-  var inp = document.getElementById("enrollName");
-  var name = inp ? inp.value.trim().replace(/\s+/g, " ") : "";
-  if (name.length < 3 || !/^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ'.\- ]+$/.test(name)){
-    setEnrollStatus("Escribe tu nombre completo (mínimo 3 letras).", false);
-    return;
-  }
-  var token = pendingAltaToken;
+var NAME_RE = /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ'.\- ]+$/;
+function validEnrollName(name){ return name.length >= 3 && NAME_RE.test(name); }
+/* Alta con un token ya conocido: la usan el enlace ?alta=… y el enlace pegado en la app.
+   El mensaje de "sin conexión" cambia según el caso: con el enlace hay que volver a abrirlo,
+   pegado basta con reintentarlo. */
+function enrollWithToken(token, name, offlineMsg){
   setEnrollStatus("Registrando este celular…", null);
   sheetsPost({key: SHEETS_KEY, action: "usar-enlace", token: token, deviceId: deviceId, empleado: name}).then(function(res){ return res.json(); }).then(function(data){
     if (data && data.ok && data.empleado){
@@ -721,9 +727,50 @@ function submitEnrollName(){
     } else if (data && data.error === "token"){
       setEnrollStatus("⛔ Enlace no válido. Pide uno nuevo a Admin.", false);
     } else {
-      setEnrollStatus("Sin conexión: abre el enlace de nuevo cuando tengas internet.", false);
+      setEnrollStatus(offlineMsg, false);
     }
-  }).catch(function(){ setEnrollStatus("Sin conexión: abre el enlace de nuevo cuando tengas internet.", false); });
+  }).catch(function(){ setEnrollStatus(offlineMsg, false); });
+}
+function submitEnrollName(){
+  if (!pendingAltaToken) return;
+  var inp = document.getElementById("enrollName");
+  var name = inp ? inp.value.trim().replace(/\s+/g, " ") : "";
+  if (!validEnrollName(name)){
+    setEnrollStatus("Escribe tu nombre completo (mínimo 3 letras).", false);
+    return;
+  }
+  enrollWithToken(pendingAltaToken, name, "Sin conexión: abre el enlace de nuevo cuando tengas internet.");
+}
+/* Saca el token de alta de lo que pegue el usuario: la URL completa
+   (...?alta=TOKEN), la URL dentro de otro texto, o el token solo. */
+function extractAltaToken(text){
+  text = String(text || "").trim();
+  if (!text) return "";
+  try {
+    var u = new URL(text);
+    var t = u.searchParams.get("alta");
+    // El valor puede traer puntuación pegada ("...?alta=TOKEN." al final
+    // de una frase): quedarse solo con los caracteres válidos del token.
+    if (t){ var m0 = t.match(/^([A-Za-z0-9_-]+)/); if (m0) return m0[1]; }
+  } catch(e){}
+  var m = text.match(/[?&]alta=([A-Za-z0-9_-]+)/);
+  if (m) return m[1];
+  if (/^[A-Za-z0-9_-]{6,64}$/.test(text)) return text;
+  return "";
+}
+function submitPasteEnroll(){
+  var linkInp = document.getElementById("pasteLink");
+  var nameInp = document.getElementById("pasteName");
+  var raw = linkInp ? linkInp.value.trim() : "";
+  var name = nameInp ? nameInp.value.trim().replace(/\s+/g, " ") : "";
+  if (!raw){ setEnrollStatus("Pega tu enlace de alta para registrar este celular.", false); return; }
+  var token = extractAltaToken(raw);
+  if (!token){ setEnrollStatus("⛔ Enlace no válido. Pide uno nuevo a Admin.", false); return; }
+  if (!validEnrollName(name)){
+    setEnrollStatus("Escribe tu nombre completo (mínimo 3 letras).", false);
+    return;
+  }
+  enrollWithToken(token, name, "Sin conexión: inténtalo de nuevo cuando tengas internet.");
 }
 /* ---------- Enlaces personales (Ajustes, solo RH) ---------- */
 var linkRows = null; // filas de la hoja "Enlaces" (null = aún no cargadas)
