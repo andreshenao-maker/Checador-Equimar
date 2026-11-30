@@ -453,10 +453,22 @@ function persistIPs(){ lsSet(LS_IPS, officeIPs); }
 function persistEmployees(){ lsSet(LS_EMP, employees); }
 function persistPins(){ lsSet(LS_PINS, adminPins); }
 function persistRecordsSafe(){
-  var ok = lsSet(LS_REC, records.slice(0, 200));
-  if (ok) return;
-  // Sin espacio: reintenta sin fotos.
-  var stripped = records.slice(0, 200).map(function(r){
+  var list = records.slice(0, 200);
+  if (lsSet(LS_REC, list)) return;
+  // Sin espacio: conserva la foto solo en los 10 pendientes más recientes
+  // (son los que aún deben subirla al reintentar); los sincronizados y los
+  // pendientes viejos guardan el registro sin foto. El registro nunca se
+  // pierde: sin fotoData la hoja escribe "Foto en su celular".
+  var kept = 0;
+  var trimmed = list.map(function(r){
+    var c = {}; for (var k in r) c[k] = r[k];
+    if (r.photo && !r.synced && kept < 10){ kept++; }
+    else c.photo = null;
+    return c;
+  });
+  if (lsSet(LS_REC, trimmed)) return;
+  // Si ni así cabe: reintenta sin fotos.
+  var stripped = list.map(function(r){
     var c = {}; for (var k in r) c[k] = r[k]; c.photo = null; return c;
   });
   lsSet(LS_REC, stripped);
@@ -1240,14 +1252,47 @@ async function startGpsCheck(manual, isAuto){
 document.addEventListener("visibilitychange", function(){ if(!document.hidden){ fetchCentralConfig(); if(gpsState !== "ok") startGpsCheck(false); } });
 
 /* ---------- Foto ---------- */
+/* Comprime la foto a JPEG (máx. 1024 px por lado, calidad 0.7) antes de
+   guardarla y mandarla: una foto de celular llega de varios MB y así queda
+   en ~100-250 KB. Si algo falla, se usa la foto original para no bloquear
+   el registro. */
+function compressPhoto(dataUrl, done){
+  try {
+    var img = new Image();
+    img.onload = function(){
+      try {
+        var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        if (!w || !h){ done(dataUrl); return; }
+        var scale = Math.min(1, 1024 / Math.max(w, h));
+        var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+        var cv = document.createElement("canvas");
+        cv.width = cw; cv.height = ch;
+        cv.getContext("2d").drawImage(img, 0, 0, cw, ch);
+        done(cv.toDataURL("image/jpeg", 0.7));
+      } catch(e){ done(dataUrl); }
+    };
+    img.onerror = function(){ done(dataUrl); };
+    img.src = dataUrl;
+  } catch(e){ done(dataUrl); }
+}
 function onPhoto(ev){
   var f = ev.target.files && ev.target.files[0]; if(!f) return;
+  photoDataUrl = null;
+  document.getElementById("photoPreview").classList.add("hidden");
+  document.getElementById("photoHint").textContent = "Procesando foto…";
+  updateStatus();
   var r = new FileReader();
   r.onload = function(){
-    photoDataUrl = r.result;
-    var img = document.getElementById("photoPreview");
-    img.src = photoDataUrl; img.classList.remove("hidden");
-    document.getElementById("photoHint").textContent = "Foto lista. Ahora confirma tu registro.";
+    compressPhoto(r.result, function(compressed){
+      photoDataUrl = compressed;
+      var img = document.getElementById("photoPreview");
+      img.src = photoDataUrl; img.classList.remove("hidden");
+      document.getElementById("photoHint").textContent = "Foto lista. Ahora confirma tu registro.";
+      updateStatus();
+    });
+  };
+  r.onerror = function(){
+    document.getElementById("photoHint").textContent = "No se pudo leer la foto. Inténtalo de nuevo.";
     updateStatus();
   };
   r.readAsDataURL(f);
@@ -1291,6 +1336,10 @@ function saveRecord(type, st){
 function sendToSheets(rec){
   if (!rec.id) rec.id = "r" + (rec.when ? rec.when.getTime().toString(36) : Date.now().toString(36)) + Math.random().toString(36).slice(2, 8);
   var payload = {key: SHEETS_KEY, fecha: (rec.when instanceof Date ? rec.when : new Date(rec.when)).toISOString(), empleado: rec.name, tipo: rec.type, enOficina: !!rec.inside, distancia: (rec.dist == null ? null : Math.round(rec.dist)), origen: rec.source || "sin señal", conFoto: !!rec.photo, id: rec.id, dispositivo: (typeof navigator !== "undefined" && navigator.userAgent) ? navigator.userAgent : "", deviceId: deviceId, ip: rec.ip || "", latitud: (rec.lat == null ? "" : rec.lat), longitud: (rec.lon == null ? "" : rec.lon), precision: (rec.acc == null ? "" : Math.round(rec.acc))};
+  /* v1.17: la foto comprimida viaja con el registro para que el backend la
+     guarde en Drive y ponga el enlace en la columna Foto. Solo en registros
+     de fuera: dentro nunca lleva foto. Sin foto no se manda el campo. */
+  if (rec.photo && !rec.inside) payload.fotoData = rec.photo;
   try {
     fetch(SHEETS_URL, {method: "POST", headers: {"Content-Type": "text/plain"}, body: JSON.stringify(payload)}).then(function(){ rec.synced = true; persistRecordsSafe(); }).catch(function(){ /* sin red: queda pendiente, se reintenta luego */ });
   } catch(e){ /* sin red: queda pendiente */ }
